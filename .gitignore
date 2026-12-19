@@ -1,2 +1,6 @@
 .DS_Store
 .claude/settings.local.json
+
+# Local secrets and editor settings
+.env
+.vscode/

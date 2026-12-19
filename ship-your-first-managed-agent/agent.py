@@ -44,7 +44,13 @@ client = anthropic.Anthropic()
 #       create=lambda: client.beta.environments.create(name=state.name("env"), config=config, metadata=state.owner()),
 #       update=lambda env_id: client.beta.environments.update(env_id, config=config))
 def setup_environment() -> str:
-    raise NotImplementedError
+    config = {"type": "cloud", "networking": {"type": "unrestricted"}}
+    return state.sync(
+        "environment", config,
+        create=lambda: client.beta.environments.create(
+            name=state.name("env"), config=config, metadata=state.owner()),
+        update=lambda env_id: client.beta.environments.update(env_id, config=config),
+    )
 
 
 # ── 2. Upload the log ─────────────────────────────────────────────────────
@@ -52,7 +58,13 @@ def setup_environment() -> str:
 #   client.beta.files.upload(file=<open binary file>)   -> object with .id
 #   state.sync("log", {"bytes": <file size>}, create=...)
 def upload_log() -> str:
-    raise NotImplementedError
+    path = DATA / "app.log"
+
+    def create():
+        with open(path, "rb") as f:
+            return client.beta.files.upload(file=f)
+
+    return state.sync("log", {"bytes": path.stat().st_size}, create=create)
 
 
 # ── 3. Skills ─────────────────────────────────────────────────────────────
@@ -63,7 +75,14 @@ def upload_log() -> str:
 #   state.sync(f"skill:{folder}", state.dir_fingerprint(path), create, update)
 # Return the reference an agent uses: {"type": "custom", "skill_id": ..., "version": "latest"}
 def setup_skill(folder: str) -> dict:
-    raise NotImplementedError
+    path = SKILLS / folder
+    skill_id = state.sync(
+        f"skill:{folder}", state.dir_fingerprint(path),
+        create=lambda: client.beta.skills.create(
+            display_title=f"{folder} ({state.handle()})", files=files_from_dir(path)),
+        update=lambda sid: client.beta.skills.versions.create(sid, files=files_from_dir(path)),
+    )
+    return {"type": "custom", "skill_id": skill_id, "version": "latest"}
 
 
 # ── 4. Agent ──────────────────────────────────────────────────────────────
@@ -82,7 +101,21 @@ def setup_skill(folder: str) -> dict:
 #   (call setup_investigator() before reading state.version("investigator"))
 # Part 4 adds setup_skill("postmortem-report") to skills.
 def setup_agent() -> str:
-    raise NotImplementedError
+    investigator_id = setup_investigator()  # must run before reading its version
+    config = dict(
+        name=state.name("commander"), model=COMMANDER_MODEL, system=COMMANDER_SYSTEM,
+        tools=TOOLS, metadata=state.owner(),
+        skills=[setup_skill("incident-triage-runbook"), setup_skill("postmortem-report")],
+        multiagent={"type": "coordinator",
+                    "agents": [{"type": "agent", "id": investigator_id,
+                                "version": state.version("investigator")}]},
+    )
+    return state.sync(
+        "agent", config,
+        create=lambda: client.beta.agents.create(**config),
+        update=lambda agent_id: client.beta.agents.update(
+            agent_id, version=client.beta.agents.retrieve(agent_id).version, **config),
+    )
 
 
 # ── 5. Session ────────────────────────────────────────────────────────────
@@ -92,7 +125,11 @@ def setup_agent() -> str:
 # The file lands at /mnt/session/uploads/app.log.
 # Part 3 adds the two memory resources: resources=[{...file...}, *setup_memory()]
 def start_session(agent_id: str, env_id: str, log_file_id: str) -> str:
-    raise NotImplementedError
+    session = client.beta.sessions.create(
+        agent=agent_id, environment_id=env_id, metadata=state.owner(),
+        resources=[{"type": "file", "file_id": log_file_id, "mount_path": "app.log"}, *setup_memory()],
+    )
+    return session.id
 
 
 # ── 6. Stream loop ────────────────────────────────────────────────────────
@@ -108,7 +145,23 @@ def start_session(agent_id: str, env_id: str, log_file_id: str) -> str:
 # Stop when ev.type == "session.status_terminated", or when it is "session.status_idle"
 # and ev.stop_reason.type != "requires_action" ("requires_action" means it is waiting on you).
 def stream_reply(session_id: str, user_text: str):
-    raise NotImplementedError
+    with client.beta.sessions.events.stream(session_id) as stream:
+        client.beta.sessions.events.send(session_id, events=[
+            {"type": "user.message", "content": [{"type": "text", "text": user_text}]}])
+        for ev in stream:
+            yield ev
+            if ev.type == "agent.custom_tool_use":
+                try:
+                    result = handle_tool(ev.name, ev.input or {})
+                except Exception as exc:  # tell the agent instead of hanging the session
+                    result = f"tool error: {exc}"
+                client.beta.sessions.events.send(session_id, events=[
+                    {"type": "user.custom_tool_result", "custom_tool_use_id": ev.id,
+                     "content": [{"type": "text", "text": result}]}])
+            elif ev.type == "session.status_terminated":
+                break
+            elif ev.type == "session.status_idle" and ev.stop_reason.type != "requires_action":
+                break
 
 
 # ── 7. Local tool handlers ────────────────────────────────────────────────
@@ -119,13 +172,26 @@ def stream_reply(session_id: str, user_text: str):
 #   get_recent_deploys  -> deploys
 #   get_diff            -> diffs[commit[:7]], or a "no diff on file" message
 def handle_tool(name: str, args: dict) -> str:
-    raise NotImplementedError
+    if name == "list_incidents":
+        return json.dumps(incidents)
+    if name == "get_metrics":
+        service, metric = args.get("service"), args.get("metric")
+        if service in metrics and metric in metrics[service]:
+            return json.dumps(metrics[service][metric])
+        valid = {svc: list(names) for svc, names in metrics.items()}
+        return json.dumps({"error": f"unknown service/metric {service!r}/{metric!r}", "valid": valid})
+    if name == "get_recent_deploys":
+        return deploys
+    if name == "get_diff":
+        commit = str(args.get("commit", ""))[:7]
+        return diffs.get(commit, f"no diff on file for commit {commit!r}")
+    return f"unknown tool {name!r}"
 
 
 # ── 8. Delete session ─────────────────────────────────────────────────────
 # Sessions are real cloud resources: client.beta.sessions.delete(session_id)
 def delete_session(session_id: str) -> None:
-    raise NotImplementedError
+    client.beta.sessions.delete(session_id)
 
 
 # ══ PART 2 · multiagent ═══════════════════════════════════════════════════
@@ -136,7 +202,16 @@ def delete_session(session_id: str) -> None:
 # A sub-agent only has the tools in its own config, so it needs TOOLS too.
 # Then add the roster to setup_agent() (see the note there).
 def setup_investigator() -> str:
-    raise NotImplementedError
+    config = dict(
+        name=state.name("investigator"), model=INVESTIGATOR_MODEL, system=INVESTIGATOR_SYSTEM,
+        tools=TOOLS, skills=[setup_skill("incident-triage-runbook")], metadata=state.owner(),
+    )
+    return state.sync(
+        "investigator", config,
+        create=lambda: client.beta.agents.create(**config),
+        update=lambda agent_id: client.beta.agents.update(
+            agent_id, version=client.beta.agents.retrieve(agent_id).version, **config),
+    )
 
 
 # ══ PART 3 · memory stores ════════════════════════════════════════════════
@@ -164,7 +239,36 @@ def setup_investigator() -> str:
 #                  /incidents/<date>-<INCIDENT_ID>.md: root cause, how you proved it, the fix."
 # If the notebook instructions never say to write, the agent never will.
 def setup_memory() -> list[dict]:
-    raise NotImplementedError
+    def create_team_history():
+        store = client.beta.memory_stores.create(
+            name=state.name("team-history"),
+            description="Read-only team knowledge for shop.io on-call: service map, known log noise, "
+                        "postmortem conventions and past incidents.",
+            metadata=state.owner())
+        for file in sorted(p for p in MEMORY_SEED.rglob("*.md") if p.is_file()):
+            client.beta.memory_stores.memories.create(
+                store.id, path="/" + file.relative_to(MEMORY_SEED).as_posix(), content=file.read_text())
+        return store
+
+    def create_notebook():
+        return client.beta.memory_stores.create(
+            name=state.name("notebook"),
+            description="The SRE agent's own read-write notebook: notes on incidents it has already "
+                        "investigated, so later sessions can build on them.",
+            metadata=state.owner())
+
+    team_id = state.sync("memory:team-history", state.dir_fingerprint(MEMORY_SEED), create=create_team_history)
+    notebook_id = state.sync("memory:notebook", "v1", create=create_notebook)
+    return [
+        {"type": "memory_store", "memory_store_id": team_id, "access": "read_only",
+         "instructions": "Team knowledge. Read service-map.md and known-noise.md before you investigate, "
+                         "check incidents/ for anything like this one, and follow "
+                         "postmortem-conventions.md in anything you write up."},
+        {"type": "memory_store", "memory_store_id": notebook_id, "access": "read_write",
+         "instructions": "Your own notebook. Check it first for incidents you have already worked. "
+                         "When an investigation concludes, save a short note at "
+                         "/incidents/<date>-<INCIDENT_ID>.md: root cause, how you proved it, the fix."},
+    ]
 
 
 # ══ PART 4 · file output ══════════════════════════════════════════════════
@@ -175,4 +279,5 @@ def setup_memory() -> list[dict]:
 # Return [(f.filename, bytes), ...] for every f where wanted_output(f) is true.
 # Then add setup_skill("postmortem-report") to the commander's skills.
 def download_outputs(session_id: str) -> list[tuple[str, bytes]]:
-    raise NotImplementedError
+    files = client.beta.files.list(scope_id=session_id, betas=[MANAGED_AGENTS_BETA])
+    return [(f.filename, client.beta.files.download(f.id).read()) for f in files if wanted_output(f)]
