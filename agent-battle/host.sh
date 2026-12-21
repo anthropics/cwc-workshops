@@ -88,7 +88,7 @@ case "${1:-}" in
 esac
 
 # ── deps ────────────────────────────────────────────────────────────
-[ -d event/node_modules ] || ( cd event && npm install --no-audit --no-fund --loglevel=error )
+[ -d event/node_modules/@modelcontextprotocol/server ] || ( cd event && npm install --no-audit --no-fund --loglevel=error )
 
 # ── seed ────────────────────────────────────────────────────────────
 # Preserve the existing seed across re-runs so the event config stays

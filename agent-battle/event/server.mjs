@@ -33,9 +33,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
 
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Server, createMcpHandler } from '@modelcontextprotocol/server';
+import { toNodeHandler } from '@modelcontextprotocol/node';
 
 import qrcode from 'qrcode-generator';
 
@@ -320,23 +319,12 @@ app.post('/api/admin/snapshot', requireAdminKey, (req, res) => {
 // server restart mid-event never strands client sessions, and multiple
 // instances behind a load balancer would also work.
 function mountMcp(path, buildServer, rateKeyFn) {
-  app.post(path, rateLimit('mcp', rateKeyFn), async (req, res) => {
-    try {
-      const server = buildServer(req);
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-      res.on('close', () => { transport.close(); server.close(); });
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-    } catch (e) {
-      console.log(`[mcp ${path}] error:`, e.message);
-      if (!res.headersSent) {
-        res.status(500).json({
-          jsonrpc: '2.0',
-          error: { code: -32603, message: 'internal error' },
-          id: null,
-        });
-      }
-    }
+  const onerror = (e) => console.log(`[mcp ${path}] error:`, e.message);
+  app.post(path, rateLimit('mcp', rateKeyFn), (req, res, next) => {
+    // Built per request because buildServer reads the relay key from req.
+    // SSE sends keep-alives, so proxies don't drop a long tool call as idle.
+    const handler = createMcpHandler(() => buildServer(req), { responseMode: 'sse', onerror });
+    toNodeHandler(handler)(req, res, req.body).catch(next);
   });
   const reject = (_req, res) => res.status(405).set('Allow', 'POST').json({
     jsonrpc: '2.0',
@@ -353,8 +341,8 @@ mountMcp('/wiki/mcp', () => {
     { name: 'minecraft-wiki', version: '1.0.0' },
     { capabilities: { tools: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [WIKI_TOOL] }));
-  server.setRequestHandler(CallToolRequestSchema, async (req) => ({
+  server.setRequestHandler('tools/list', async () => ({ tools: [WIKI_TOOL] }));
+  server.setRequestHandler('tools/call', async (req) => ({
     content: [{ type: 'text', text: lookup(req.params.arguments?.query) }],
   }));
   return server;
@@ -366,10 +354,10 @@ function buildBotMcp(key) {
     { name: 'minecraft-bot', version: '1.0.0' },
     { capabilities: { tools: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  server.setRequestHandler('tools/list', async () => ({
     tools: relay.tools(key) || [],
   }));
-  server.setRequestHandler(CallToolRequestSchema, async (mcpReq) => {
+  server.setRequestHandler('tools/call', async (mcpReq) => {
     const { name, arguments: args } = mcpReq.params;
     const out = await relay.call(key, name, args || {});
     if (out.ok) {
@@ -419,8 +407,8 @@ function buildDisabledMcp() {
     { name: 'minecraft-bot', version: '1.0.0' },
     { capabilities: { tools: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
-  server.setRequestHandler(CallToolRequestSchema, async () => ({
+  server.setRequestHandler('tools/list', async () => ({ tools: [] }));
+  server.setRequestHandler('tools/call', async () => ({
     content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'URL-keyed endpoint disabled on this deployment — use the header-authenticated /bot/<name>/mcp endpoint' }) }],
     isError: true,
   }));

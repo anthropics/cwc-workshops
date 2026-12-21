@@ -141,7 +141,7 @@ done
 # ── 1. runtimes ──────────────────────────────────────────────────────
 say "checking runtimes"
 command -v java    >/dev/null || die "java not found — install JDK 17+ (mac: brew install openjdk@21, then symlink per README)"
-command -v node    >/dev/null || die "node not found — install Node 18+"
+command -v node    >/dev/null || die "node not found — install Node 20+"
 command -v python3 >/dev/null || die "python3 not found"
 ok "java $(java -version 2>&1 | head -1 | grep -oE '[0-9]+' | head -1), node $(node -v), python $(python3 --version 2>&1 | cut -d' ' -f2)"
 
@@ -168,11 +168,11 @@ if ! python3 -c "import anthropic, httpx, mcp" 2>/dev/null; then
 else
   ok "python deps"
 fi
-if [ ! -d bot/node_modules/mineflayer ] || [ ! -d bot/node_modules/ws ]; then
+if [ ! -d bot/node_modules/mineflayer ] || [ ! -d bot/node_modules/ws ] || [ ! -d bot/node_modules/@modelcontextprotocol/server ]; then
   ( cd bot && npm install --no-audit --no-fund --loglevel=error ) || die "npm install (bot) failed — see error above"
 fi
 ok "bot deps"
-if [ "$MODE" = solo ] && [ ! -d event/node_modules ]; then
+if [ "$MODE" = solo ] && [ ! -d event/node_modules/@modelcontextprotocol/server ]; then
   ( cd event && npm install --no-audit --no-fund --loglevel=error ) || die "npm install (event) failed — see error above"
 fi
 

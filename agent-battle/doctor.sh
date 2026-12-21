@@ -33,8 +33,8 @@ else fail "java not found — install JDK 17+"; fi
 if command -v node >/dev/null 2>&1; then
   nv=$(node --version)
   major=$(echo "$nv" | grep -oE 'v[0-9]+' | tr -d 'v')
-  if [ "${major:-0}" -ge 18 ]; then pass "node ${nv}"
-  else fail "node ${nv} — need 18+"; fi
+  if [ "${major:-0}" -ge 20 ]; then pass "node ${nv}"
+  else fail "node ${nv} — need 20+"; fi
 else fail "node not found"; fi
 
 if command -v python3 >/dev/null 2>&1; then
@@ -47,7 +47,7 @@ if python3 -c "import anthropic" 2>/dev/null; then
   pass "anthropic SDK ${av}"
 else fail "anthropic SDK not installed — run: pip install -r requirements.txt"; fi
 
-if [ -d bot/node_modules/mineflayer ]; then
+if [ -d bot/node_modules/mineflayer ] && [ -d bot/node_modules/@modelcontextprotocol/server ]; then
   pass "bot deps installed (mineflayer present)"
 else
   fail "bot deps missing — run: (cd bot && npm install)"
