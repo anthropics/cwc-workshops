@@ -9,7 +9,8 @@
     "postinstall": "node patch-viewer.cjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.6.0",
     "canvas": "^3.2.3",
     "express": "^4.19.2",
     "mineflayer": "^4.20.1",

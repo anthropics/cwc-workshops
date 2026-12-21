@@ -10,10 +10,11 @@
     "test": "node --test test/"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.6.0",
     "express": "^4.19.2",
     "qrcode-generator": "^2.0.4",
     "ws": "^8.18.0"

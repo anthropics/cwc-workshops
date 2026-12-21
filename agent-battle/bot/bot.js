@@ -30,6 +30,8 @@
 // strings instead of crashing the process.
 
 const crypto = require('node:crypto');
+const { Server, createMcpHandler } = require('@modelcontextprotocol/server');
+const { toNodeHandler } = require('@modelcontextprotocol/node');
 const express = require('express');
 const mineflayer = require('mineflayer');
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder');
@@ -1195,80 +1197,36 @@ app.post('/action', requireAuth, async (req, res) => {
 
 // ─── MCP server (Streamable HTTP) ───────────────────────────────────────────
 // Mounted on the SAME express app at /mcp, alongside GET /state and
-// POST /action. The MCP SDK is ESM-only and bot.js is CJS, so we load it
-// via dynamic import(). One Server+transport per session, keyed by the
-// mcp-session-id header the transport assigns on initialize.
-async function setupMcp() {
-  const { randomUUID } = require('node:crypto');
-  const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
-  const { StreamableHTTPServerTransport } = await import(
-    '@modelcontextprotocol/sdk/server/streamableHttp.js'
+// POST /action. Stateless: every request gets a fresh Server.
+function buildServer() {
+  const mcp = new Server(
+    { name: 'minecraft-bot', version: '0.1.0' },
+    { capabilities: { tools: {} } },
   );
-  const { ListToolsRequestSchema, CallToolRequestSchema, isInitializeRequest } = await import(
-    '@modelcontextprotocol/sdk/types.js'
-  );
-
-  const transports = {};
-
-  function buildServer() {
-    const mcp = new Server(
-      { name: 'minecraft-bot', version: '0.1.0' },
-      { capabilities: { tools: {} } },
-    );
-    mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: MCP_TOOLS }));
-    mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
-      const { name, arguments: args } = req.params;
-      try {
-        const result = await dispatchMcpTool(name, args);
-        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
-      } catch (e) {
-        lastError = String(e.message || e);
-        console.log(`[mcp ${name}] error:`, lastError);
-        return {
-          content: [{ type: 'text', text: JSON.stringify({ ok: false, error: lastError }) }],
-          isError: true,
-        };
-      }
-    });
-    return mcp;
-  }
-
-  app.post('/mcp', requireAuth, async (req, res) => {
-    const sid = req.headers['mcp-session-id'];
-    let transport = sid && transports[sid];
-    if (!transport) {
-      if (sid || !isInitializeRequest(req.body)) {
-        return res.status(400).json({
-          jsonrpc: '2.0',
-          error: { code: -32000, message: 'no valid session' },
-          id: null,
-        });
-      }
-      transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-        onsessioninitialized: (id) => { transports[id] = transport; },
-      });
-      transport.onclose = () => {
-        if (transport.sessionId) delete transports[transport.sessionId];
+  mcp.setRequestHandler('tools/list', async () => ({ tools: MCP_TOOLS }));
+  mcp.setRequestHandler('tools/call', async (req) => {
+    const { name, arguments: args } = req.params;
+    try {
+      const result = await dispatchMcpTool(name, args);
+      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+    } catch (e) {
+      lastError = String(e.message || e);
+      console.log(`[mcp ${name}] error:`, lastError);
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ ok: false, error: lastError }) }],
+        isError: true,
       };
-      await buildServer().connect(transport);
     }
-    await transport.handleRequest(req, res, req.body);
   });
-
-  const handleSession = async (req, res) => {
-    const sid = req.headers['mcp-session-id'];
-    const transport = sid && transports[sid];
-    if (!transport) return res.status(400).send('invalid session');
-    await transport.handleRequest(req, res);
-  };
-  app.get('/mcp', requireAuth, handleSession);
-  app.delete('/mcp', requireAuth, handleSession);
-
-  console.log(`[bot] MCP server on http://localhost:${HTTP_PORT}/mcp`);
+  return mcp;
 }
 
-setupMcp().catch((e) => console.log('[bot] MCP setup failed:', e));
+const handleMcp = toNodeHandler(createMcpHandler(buildServer, {
+  responseMode: 'sse', // sends keep-alives during long tool calls
+  onerror: (e) => console.log('[mcp] error:', e.message),
+}));
+app.all('/mcp', requireAuth, (req, res, next) => handleMcp(req, res, req.body).catch(next));
+console.log(`[bot] MCP server on http://localhost:${HTTP_PORT}/mcp`);
 
 // ─── Relay client (event mode) ──────────────────────────────────────────────
 // Outbound connection to the event server; replaces the per-participant
