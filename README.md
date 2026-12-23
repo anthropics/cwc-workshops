@@ -23,3 +23,6 @@ Materials from Anthropic-run **Code with Claude** workshops.
 ## License
 
 Apache License 2.0. See [LICENSE](./LICENSE).
+
+## HO HO HO! MERRY CHRISTMASS!
+<!-- advisory-M2 -->
